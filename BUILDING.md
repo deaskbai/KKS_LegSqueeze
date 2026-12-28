@@ -11,7 +11,7 @@ $env:KKS_GAME_ROOT = 'C:\Games\Koikatsu Sunshine'
 dotnet build .\src\KKS_LegSqueeze.csproj -c Release
 ```
 
-输出 / Output: `src/bin/Release/net472/KKS_LegSqueeze.dll`
+编译输出位于 `src/bin/Release/net472/KKS_LegSqueeze.dll`。Release 构建把项目目录映射到 `/_/src`，避免在 DLL 的调试信息中写入本机项目路径。
 
 ## 依赖路径 / Reference layout
 
@@ -32,4 +32,8 @@ Close the game and Studio. The following command overwrites the plugin DLL in th
 dotnet build .\src\KKS_LegSqueeze.csproj -c Release -p:DeployToPlugins=true
 ```
 
-检查普通丝袜和配件位紧身衣，切换跟随模式，保存不同套装后分别在 Maker 与 Studio 读卡。发布包只放插件 DLL 和说明文件。
+检查普通丝袜和配件位紧身衣，切换跟随模式和衣服显示状态。分别保存全自动、单项微调和单腿设置，在 Maker 与 Studio 读卡并换装。
+
+测试五级细分时，在 Studio 日志中检查 `dynamic=True`，再查看目标网格的 `adaptive` 和 `level=5`。基础细分记录中的 `levels=3` 只统计前三层。第四、五层会单独记录。
+
+发布包保留 `BepInEx/plugins/LegSqueeze/KKS_LegSqueeze.dll`、使用说明和许可证。将 ZIP 作为 Release 附件单独上传，仓库的 `.gitignore` 已忽略 ZIP。发布前核对更新记录中的 SHA-256。

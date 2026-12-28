@@ -45,7 +45,8 @@ namespace KKS.LegSqueeze
             mesh.ClearBlendShapes();
         }
 
-        public static bool SubdivideThighs(Mesh mesh, Transform[] bones)
+        public static bool SubdivideThighs(Mesh mesh, Transform[] bones,
+            Func<Vector3, Vector3, bool> intersects = null, LegSqueezeSettings active = null)
         {
             if (mesh == null || bones == null) return false;
             Vector3[] vertices = mesh.vertices;
@@ -55,8 +56,12 @@ namespace KKS.LegSqueeze
             var thighs = new HashSet<int>();
             for (int i = 0; i < bones.Length; i++)
             {
-                if (bones[i] != null && bones[i].name.IndexOf("thigh", StringComparison.OrdinalIgnoreCase) >= 0)
-                    thighs.Add(i);
+                if (bones[i] == null) continue;
+                string name = bones[i].name;
+                if (name.IndexOf("thigh", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (active != null && ((!active.LeftLegEnabled && name.EndsWith("_L", StringComparison.OrdinalIgnoreCase)) ||
+                    (!active.RightLegEnabled && name.EndsWith("_R", StringComparison.OrdinalIgnoreCase)))) continue;
+                thighs.Add(i);
             }
 
             // Match duplicated vertices at UV seams and split shared boundary edges consistently.
@@ -70,7 +75,8 @@ namespace KKS.LegSqueeze
                     (w.weight3 > 0f && thighs.Contains(w.boneIndex3)))
                     region.Add(vertices[i]);
             }
-            return region.Count > 0 && Subdivide(mesh, (a, b) => region.Contains(a) || region.Contains(b));
+            return region.Count > 0 && Subdivide(mesh, (a, b) =>
+                (region.Contains(a) || region.Contains(b)) && (intersects == null || intersects(a, b)));
         }
 
         public static bool SubdivideLongitudinal(Mesh mesh, Func<Vector3, Vector3, bool> edgeSplit)
@@ -129,6 +135,7 @@ namespace KKS.LegSqueeze
                 }
             }
 
+            if (edgeA.Count == 0) return false;
             int newCount = oldCount + edgeA.Count;
             Vector3[] newVerts = new Vector3[newCount];
             Array.Copy(verts, newVerts, oldCount);

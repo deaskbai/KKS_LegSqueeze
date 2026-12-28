@@ -13,7 +13,7 @@ namespace KKS.LegSqueeze
     public class LegSqueezePlugin : BaseUnityPlugin
     {
         public const string Guid = "com.kks.legsqueeze";
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
 
         internal static LegSqueezePlugin Instance { get; private set; }
         internal static ManualLogSource Log => Instance != null ? Instance.Logger : null;

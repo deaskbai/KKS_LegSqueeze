@@ -7,27 +7,33 @@ namespace KKS.LegSqueeze
     public class LegSqueezeSettings
     {
         public bool Enabled;
+        public bool LeftLegEnabled = true;
+        public bool RightLegEnabled = true;
+        public bool IsLegEnabled(int leg) => leg == 0 ? LeftLegEnabled : leg == 1 && RightLegEnabled;
         public bool GrooveEnabled = true;
         public bool UpperBulgeEnabled = true;
         public bool LowerBulgeEnabled = true;
 
         // 沿大腿归一化位置（0=髋，1=膝）
-        public float BandCenter = 0.4f;
+        public float BandCenter = 0.44f;
         public float BandWidth = 0.1f;
 
         public float DepthPct = 10f;
         public float Blend = 1f;          // 0=平行等深, 1=圆柱等半径
         public float EdgeRound = 0.016f;
-        public float EdgePress = 0.55f;
-        public float PeakDist = 0.060f;
-        public float Reach = 0.17f;
-        public float Bow = 0.10f;
-        public float Gravity;
-        public float Roundness;
+        public float EdgePress = 0.95f;
+        public float PeakDist = 0.026f, LowerPeakDist = 0.070f;
+        public float Reach = 0.148f, LowerReach = 0.210f;
+        public float Rise = 4f, LowerRise = 2f;
+        public float LowerShare = 50f;
+        public int AutoShape = CurveShape.All;
+        public float Bow = 0.05f;
+        public float Gravity = 1f;
+        public float Roundness = 0.12f;
         public float Smooth = 0.35f;
         public float NormalSmooth = 0.20f;
         public const int DefaultSubdivisionLevel = 2;
-        public const int MaxSubdivisionLevel = 3;
+        public const int MaxSubdivisionLevel = 5;
         public int SubdivisionLevel = DefaultSubdivisionLevel;
         // Immutable across outfit clones. Each entry contains a mode and a base64 item key.
         public string FollowRules = "";
@@ -51,6 +57,7 @@ namespace KKS.LegSqueeze
         }
         public bool Conserve = true;
         public float BulgePct = 9f;
+        public float LowerBulgePct = 9f;
         public float BulgeScale = 1f;
 
         // 按骨骼局部长度存的锚点；<0 表示还没算过
@@ -75,7 +82,14 @@ namespace KKS.LegSqueeze
             Blend = Mathf.Clamp01(Blend);
             EdgeRound = Mathf.Clamp(EdgeRound, 0.002f, 0.09f);
             EdgePress = Mathf.Clamp(EdgePress, 0f, 0.95f);
-            PeakDist = Mathf.Clamp(PeakDist, 0.004f, 0.12f);
+            PeakDist = Mathf.Clamp(PeakDist, 0.004f, 0.14f);
+            LowerPeakDist = Mathf.Clamp(LowerPeakDist, 0.004f, 0.14f);
+            LowerReach = Mathf.Clamp(LowerReach, 0.06f, 0.40f);
+            Rise = Mathf.Clamp(Rise, 2f, 8f);
+            LowerRise = Mathf.Clamp(LowerRise, 2f, 8f);
+            LowerShare = Mathf.Clamp(LowerShare, 0f, 100f);
+            AutoShape &= CurveShape.All;
+            LowerBulgePct = Mathf.Clamp(LowerBulgePct, 0f, 26f);
             Reach = Mathf.Clamp(Reach, 0.06f, 0.40f);
             Bow = Mathf.Clamp01(Bow);
             Gravity = Mathf.Clamp01(Gravity);

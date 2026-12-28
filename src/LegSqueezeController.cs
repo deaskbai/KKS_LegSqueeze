@@ -19,6 +19,7 @@ namespace KKS.LegSqueeze
         private LegSqueezeDeformer _deformer;
         private Coroutine _refreshRoutine;
         private float _nextBodyCheck;
+        private float _refineAfter;
         private float _skipCoordinateUntil;
         private ChaFileCoordinate _lastCoordinate;
         private int _lastOutfitType = -1;
@@ -156,6 +157,7 @@ namespace KKS.LegSqueeze
         internal LegSqueezeDeformer CurrentDeformer => _deformer;
         internal void ScheduleRefresh()
         {
+            _refineAfter = 0f;
             if (!isActiveAndEnabled)
                 return;
 
@@ -219,6 +221,14 @@ namespace KKS.LegSqueeze
 
         private void LateUpdate()
         {
+            if (_refineAfter > 0f && Time.realtimeSinceStartup >= _refineAfter)
+            {
+                _refineAfter = 0f;
+                if (Settings.Enabled && Settings.SubdivisionLevel > 3 && _refreshRoutine == null)
+                    ScheduleRefresh();
+            }
+            if (_refreshRoutine == null && ChaControl != null)
+                _deformer?.UpdateVisibility(Settings);
             float now = Time.realtimeSinceStartup;
             if (now < _nextBodyCheck)
                 return;
@@ -333,6 +343,10 @@ namespace KKS.LegSqueeze
             try
             {
                 _deformer.Apply(Settings);
+                // Preview with the current topology while dragging. Rebuild from the
+                // original mesh once the user stops moving the controls.
+                if (Settings.Enabled && Settings.SubdivisionLevel > 3)
+                    _refineAfter = Time.realtimeSinceStartup + 0.35f;
             }
             catch (Exception e)
             {
@@ -500,9 +514,33 @@ namespace KKS.LegSqueeze
             return data;
         }
 
+        private static void WriteCurve(PluginData data, string p, LegSqueezeSettings s)
+        {
+            data.data[p + "autoShape"] = s.AutoShape;
+            data.data[p + "lowerShare"] = s.LowerShare;
+            data.data[p + "lowerPeak"] = s.LowerPeakDist;
+            data.data[p + "lowerReach"] = s.LowerReach;
+            data.data[p + "rise"] = s.Rise;
+            data.data[p + "lowerRise"] = s.LowerRise;
+            data.data[p + "lowerBulgePct"] = s.LowerBulgePct;
+        }
+
+        private static void ReadCurve(PluginData data, string p, LegSqueezeSettings s)
+        {
+            s.AutoShape = (int)GetFloat(data, p + "autoShape", CurveShape.All);
+            s.LowerShare = GetFloat(data, p + "lowerShare", 50f);
+            s.LowerPeakDist = GetFloat(data, p + "lowerPeak", 0.070f);
+            s.LowerReach = GetFloat(data, p + "lowerReach", 0.210f);
+            s.Rise = GetFloat(data, p + "rise", 4f);
+            s.LowerRise = GetFloat(data, p + "lowerRise", 2f);
+            s.LowerBulgePct = GetFloat(data, p + "lowerBulgePct", s.BulgePct);
+        }
+
         private static void WriteOutfitSettings(PluginData data, string p, LegSqueezeSettings s)
         {
             data.data[p + "enabled"] = s.Enabled;
+            data.data[p + "leftLeg"] = s.LeftLegEnabled;
+            data.data[p + "rightLeg"] = s.RightLegEnabled;
             data.data[p + "groove"] = s.GrooveEnabled;
             data.data[p + "upper"] = s.UpperBulgeEnabled;
             data.data[p + "lower"] = s.LowerBulgeEnabled;
@@ -525,6 +563,7 @@ namespace KKS.LegSqueeze
             data.data[p + "followRules"] = s.FollowRules;
             data.data[p + "conserve"] = s.Conserve;
             data.data[p + "bulgePct"] = s.BulgePct;
+            WriteCurve(data, p, s);
             data.data[p + "bulgeScale"] = s.BulgeScale;
         }
 
@@ -532,6 +571,8 @@ namespace KKS.LegSqueeze
         {
             LegSqueezeSettings s = LegSqueezeSettings.CreateDefault();
             s.Enabled = GetBool(data, p + "enabled", s.Enabled);
+            s.LeftLegEnabled = GetBool(data, p + "leftLeg", s.LeftLegEnabled);
+            s.RightLegEnabled = GetBool(data, p + "rightLeg", s.RightLegEnabled);
             s.GrooveEnabled = GetBool(data, p + "groove", s.GrooveEnabled);
             s.UpperBulgeEnabled = GetBool(data, p + "upper", s.UpperBulgeEnabled);
             s.LowerBulgeEnabled = GetBool(data, p + "lower", s.LowerBulgeEnabled);
@@ -554,6 +595,7 @@ namespace KKS.LegSqueeze
             s.FollowRules = ReadFollowRules(data, p);
             s.Conserve = GetBool(data, p + "conserve", s.Conserve);
             s.BulgePct = GetFloat(data, p + "bulgePct", s.BulgePct);
+            ReadCurve(data, p, s);
             s.BulgeScale = GetFloat(data, p + "bulgeScale", s.BulgeScale);
             s.Clamp();
             return s;
@@ -569,6 +611,8 @@ namespace KKS.LegSqueeze
         {
             Settings.FollowRules = ReadFollowRules(data, "");
             Settings.Enabled = GetBool(data, "enabled", Settings.Enabled);
+            Settings.LeftLegEnabled = GetBool(data, "leftLegEnabled", Settings.LeftLegEnabled);
+            Settings.RightLegEnabled = GetBool(data, "rightLegEnabled", Settings.RightLegEnabled);
             Settings.GrooveEnabled = GetBool(data, "grooveEnabled", Settings.GrooveEnabled);
             Settings.UpperBulgeEnabled = GetBool(data, "upperBulgeEnabled", Settings.UpperBulgeEnabled);
             Settings.LowerBulgeEnabled = GetBool(data, "lowerBulgeEnabled", Settings.LowerBulgeEnabled);
@@ -590,6 +634,7 @@ namespace KKS.LegSqueeze
             Settings.SubdivisionLevel = (int)GetFloat(data, "subdivisionLevel", Settings.SubdivisionLevel);
             Settings.Conserve = GetBool(data, "conserve", Settings.Conserve);
             Settings.BulgePct = GetFloat(data, "bulgePct", Settings.BulgePct);
+            ReadCurve(data, "", Settings);
             Settings.BulgeScale = GetFloat(data, "bulgeScale", Settings.BulgeScale);
             Settings.Clamp();
         }
@@ -618,6 +663,8 @@ namespace KKS.LegSqueeze
             PluginData data = new PluginData();
             data.version = 1;
             data.data["enabled"] = Settings.Enabled;
+            data.data["leftLegEnabled"] = Settings.LeftLegEnabled;
+            data.data["rightLegEnabled"] = Settings.RightLegEnabled;
             data.data["grooveEnabled"] = Settings.GrooveEnabled;
             data.data["upperBulgeEnabled"] = Settings.UpperBulgeEnabled;
             data.data["lowerBulgeEnabled"] = Settings.LowerBulgeEnabled;
@@ -640,6 +687,7 @@ namespace KKS.LegSqueeze
             data.data["followRules"] = Settings.FollowRules;
             data.data["conserve"] = Settings.Conserve;
             data.data["bulgePct"] = Settings.BulgePct;
+            WriteCurve(data, "", Settings);
             data.data["bulgeScale"] = Settings.BulgeScale;
             return data;
         }

@@ -17,6 +17,8 @@ namespace KKS.LegSqueeze
     {
         private static MakerCategory _category;
         private static MakerToggle _enable;
+        private static MakerToggle _leftLeg;
+        private static MakerToggle _rightLeg;
         private static MakerToggle _groove;
         private static MakerToggle _upperBulge;
         private static MakerToggle _lowerBulge;
@@ -26,8 +28,6 @@ namespace KKS.LegSqueeze
         private static MakerSlider _width;
         private static MakerSlider _depth;
         private static MakerSlider _blend;
-        private static MakerSlider _peak;
-        private static MakerSlider _reach;
         private static MakerSlider _gravity;
         private static MakerSlider _roundness;
         private static MakerSlider _smooth;
@@ -80,31 +80,34 @@ namespace KKS.LegSqueeze
             BaseUnityPlugin owner = LegSqueezePlugin.Instance;
 
             _enable = Add(new MakerToggle(_category, LegSqueezeText.T("enable"), false, owner));
+            _leftLeg = Add(new MakerToggle(_category, LegSqueezeText.T("leftLeg"), true, owner));
+            _rightLeg = Add(new MakerToggle(_category, LegSqueezeText.T("rightLeg"), true, owner));
             _groove = Add(new MakerToggle(_category, LegSqueezeText.T("groove"), true, owner));
             _upperBulge = Add(new MakerToggle(_category, LegSqueezeText.T("upper"), true, owner));
             _lowerBulge = Add(new MakerToggle(_category, LegSqueezeText.T("lower"), true, owner));
 
-            _center = AddSlider(LegSqueezeText.T("center"), 0f, 1f, 0.4f, owner, "F3");
-            _width = AddSlider(LegSqueezeText.T("width"), 0.02f, 0.25f, 0.1f, owner, "F2");
+            _center = AddSlider(LegSqueezeText.T("center"), 0.01f, 0.99f, 0.44f, owner, "F3");
+            _width = AddSlider(LegSqueezeText.T("width"), 0.02f, 0.25f, 0.1f, owner, "F3");
             _depth = AddSlider(LegSqueezeText.T("depth"), 0f, 26f, 10f, owner, "F1");
             _blend = AddSlider(LegSqueezeText.T("blend"), 0f, 1f, 1f, owner, "F2");
-            _peak = AddSlider(LegSqueezeText.T("peak"), 0.004f, 0.12f, 0.060f, owner, "F3");
-            _reach = AddSlider(LegSqueezeText.T("reach"), 0.06f, 0.40f, 0.17f, owner, "F3");
-            _gravity = AddSlider(LegSqueezeText.T("gravity"), 0f, 1f, 0f, owner, "F2");
-            _roundness = AddSlider(LegSqueezeText.T("roundness"), 0f, 1f, 0f, owner, "F2");
+            _gravity = AddSlider(LegSqueezeText.T("gravity"), 0f, 1f, 1f, owner, "F2");
+            _roundness = AddSlider(LegSqueezeText.T("roundness"), 0f, 1f, 0.12f, owner, "F2");
+            _edgePress = AddSlider(LegSqueezeText.T("edgePress"), 0f, 0.95f, 0.95f, owner, "F2");
             _smooth = AddSlider(LegSqueezeText.T("smooth"), 0f, 1f, 0.35f, owner, "F2");
             _normalSmooth = AddSlider(LegSqueezeText.T("normalSmooth"), 0f, 1f, 0.20f, owner, "F2");
             _subdiv = AddSlider(LegSqueezeText.T("subdiv"), 1f, LegSqueezeSettings.MaxSubdivisionLevel,
                 LegSqueezeSettings.DefaultSubdivisionLevel, owner, "F0");
             _subdiv.WholeNumbers = true;
+            foreach (string key in new[] { "subdivBase", "subdivFine", "subdivClose", "subdivWait" })
+                AdvancedControls.Add(Add(new MakerText(LegSqueezeText.T(key), _category, owner)));
             _conserve = Add(new MakerToggle(_category, LegSqueezeText.T("conserve"), true, owner));
 
             _advanced = Add(new MakerToggle(_category, LegSqueezeText.T("advanced"), false, owner));
             _edgeRound = AddSlider(LegSqueezeText.T("edgeRound"), 0.002f, 0.09f, 0.016f, owner, "F3");
-            _edgePress = AddSlider(LegSqueezeText.T("edgePress"), 0f, 0.95f, 0.55f, owner, "F2");
-            _bow = AddSlider(LegSqueezeText.T("bow"), 0f, 1f, 0.10f, owner, "F2");
+            _bow = AddSlider(LegSqueezeText.T("bow"), 0f, 1f, 0.05f, owner, "F2");
             _bulgeScale = AddSlider(LegSqueezeText.T("bulgeScale"), 0.2f, 2.5f, 1f, owner, "F2");
 
+            BuildCurveControls(owner);
             BuildFollowControls(owner);
             _languageButton = Add(new MakerButton(LegSqueezeText.ButtonText, _category, owner));
             _languageLine1 = Add(new MakerText("", _category, owner));
@@ -119,9 +122,7 @@ namespace KKS.LegSqueeze
             _languageLine4.TextColor = hintColor;
 
             AdvancedControls.Add(_edgeRound);
-            AdvancedControls.Add(_edgePress);
             AdvancedControls.Add(_bow);
-            AdvancedControls.Add(_bulgeScale);
             AdvancedControls.Add(_smooth);
             AdvancedControls.Add(_normalSmooth);
             AdvancedControls.Add(_subdiv);
@@ -163,6 +164,8 @@ namespace KKS.LegSqueeze
         private static void WireEvents()
         {
             _enable.ValueChanged.Subscribe(v => OnChanged(false));
+            _leftLeg.ValueChanged.Subscribe(v => OnChanged(false));
+            _rightLeg.ValueChanged.Subscribe(v => OnChanged(false));
             _groove.ValueChanged.Subscribe(v => OnChanged(false));
             _upperBulge.ValueChanged.Subscribe(v => OnChanged(false));
             _lowerBulge.ValueChanged.Subscribe(v => OnChanged(false));
@@ -171,8 +174,6 @@ namespace KKS.LegSqueeze
             _width.ValueChanged.Subscribe(v => OnChanged(true));
             _depth.ValueChanged.Subscribe(v => OnChanged(false));
             _blend.ValueChanged.Subscribe(v => OnChanged(false));
-            _peak.ValueChanged.Subscribe(v => OnChanged(false));
-            _reach.ValueChanged.Subscribe(v => OnChanged(false));
             _gravity.ValueChanged.Subscribe(v => OnChanged(false));
             _roundness.ValueChanged.Subscribe(v => OnChanged(false));
             _smooth.ValueChanged.Subscribe(v => OnChanged(false));
@@ -218,6 +219,8 @@ namespace KKS.LegSqueeze
 
             bool enabledChanged = controller.Settings.Enabled != _enable.Value;
             controller.Settings.Enabled = _enable.Value;
+            controller.Settings.LeftLegEnabled = _leftLeg.Value;
+            controller.Settings.RightLegEnabled = _rightLeg.Value;
             controller.Settings.GrooveEnabled = _groove.Value;
             controller.Settings.UpperBulgeEnabled = _upperBulge.Value;
             controller.Settings.LowerBulgeEnabled = _lowerBulge.Value;
@@ -225,8 +228,6 @@ namespace KKS.LegSqueeze
             controller.Settings.BandWidth = _width.Value;
             controller.Settings.DepthPct = _depth.Value;
             controller.Settings.Blend = _blend.Value;
-            controller.Settings.PeakDist = _peak.Value;
-            controller.Settings.Reach = _reach.Value;
             controller.Settings.Gravity = _gravity.Value;
             controller.Settings.Roundness = _roundness.Value;
             controller.Settings.Smooth = _smooth.Value;
@@ -245,6 +246,7 @@ namespace KKS.LegSqueeze
             }
 
             controller.Settings.Clamp();
+            RefreshCurveControls(controller.Settings);
             controller.ApplySettings();
             if (enabledChanged && _advanced.Value) RefreshFollow(controller);
         }
@@ -265,6 +267,8 @@ namespace KKS.LegSqueeze
                 _suppress = true;
                 LegSqueezeSettings s = controller.Settings;
                 _enable.SetValue(s.Enabled, false);
+                _leftLeg.SetValue(s.LeftLegEnabled, false);
+                _rightLeg.SetValue(s.RightLegEnabled, false);
                 _groove.SetValue(s.GrooveEnabled, false);
                 _upperBulge.SetValue(s.UpperBulgeEnabled, false);
                 _lowerBulge.SetValue(s.LowerBulgeEnabled, false);
@@ -272,8 +276,6 @@ namespace KKS.LegSqueeze
                 _width.SetValue(s.BandWidth, false);
                 _depth.SetValue(s.DepthPct, false);
                 _blend.SetValue(s.Blend, false);
-                _peak.SetValue(s.PeakDist, false);
-                _reach.SetValue(s.Reach, false);
                 _gravity.SetValue(s.Gravity, false);
                 _roundness.SetValue(s.Roundness, false);
                 _smooth.SetValue(s.Smooth, false);
@@ -284,6 +286,7 @@ namespace KKS.LegSqueeze
                 _edgePress.SetValue(s.EdgePress, false);
                 _bow.SetValue(s.Bow, false);
                 _bulgeScale.SetValue(s.BulgeScale, false);
+                RefreshCurveControls(s);
                 if (_advanced.Value) RefreshFollow(controller);
             }
             catch (Exception ex)
@@ -312,6 +315,7 @@ namespace KKS.LegSqueeze
                     c.Visible.OnNext(visible);
             }
 
+            ShowCurveControls(visible);
             RefreshLanguageHint();
             if (visible) RefreshFollow(GetCurrentController());
         }
@@ -412,6 +416,8 @@ namespace KKS.LegSqueeze
             AdvancedControls.Clear();
             _category = null;
             _enable = null;
+            _leftLeg = null;
+            _rightLeg = null;
             _groove = null;
             _upperBulge = null;
             _lowerBulge = null;
@@ -420,8 +426,7 @@ namespace KKS.LegSqueeze
             _width = null;
             _depth = null;
             _blend = null;
-            _peak = null;
-            _reach = null;
+            ClearCurveControls();
             _gravity = null;
             _roundness = null;
             _smooth = null;

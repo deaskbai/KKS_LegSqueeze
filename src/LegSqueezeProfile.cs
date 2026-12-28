@@ -1,30 +1,19 @@
+using System;
 using UnityEngine;
 
 namespace KKS.LegSqueeze
 {
-    /// <summary>
-    /// 单条腿的 2D 剖面模型（和 index.html / _render.py 同一套数学）。
-    /// 3D 里把 halfAt(s) 换成网格采样出来的平均半径 R(s)，
-    /// 位移只沿骨轴径向施加。
-    /// </summary>
+    // CurveLab Natural-3, using each leg's sampled mesh radius.
     public sealed class LegSqueezeProfile
     {
         public const int ProfileBins = 64;
-
         private readonly float[] _radii = new float[ProfileBins];
+        private readonly Side _top = new Side(), _bottom = new Side();
 
         public float BoneLength = 1f;
         public LegSqueezeSettings Settings;
-
-        public float Center;
-        public float HalfWidth;
-        public float Rc;
-        public float DepthC;
-        public float RBand;
-        public float EdgeTop;
-        public float EdgeBot;
-        public float BulgeTop;
-        public float BulgeBot;
+        public float Center, HalfWidth, Rc, DepthC, RBand;
+        public float EdgeTop, EdgeBot, BulgeTop, BulgeBot;
 
         public void SetRadii(float[] radii, float boneLength)
         {
@@ -45,182 +34,195 @@ namespace KKS.LegSqueeze
 
         public void Prepare(LegSqueezeSettings settings)
         {
-            Settings = settings;
-            Settings.Clamp();
-
-            Center = Mathf.Clamp(Settings.BandCenter, 0.01f, 0.99f);
-            HalfWidth = Mathf.Clamp(Settings.BandWidth * 0.5f, 0.005f, 0.125f);
-
+            settings.Clamp();
+            var s = Settings = CurveShape.Resolve(settings);
+            Center = s.BandCenter;
+            HalfWidth = s.BandWidth * 0.5f;
             Rc = Radius(Center);
-            DepthC = Settings.DepthPct * 0.01f * Rc;
+            DepthC = s.DepthPct * 0.01f * Rc;
             RBand = Rc - DepthC;
+            _top.Prepare(this, -1, s.PeakDist, s.Reach, s.Rise);
+            _bottom.Prepare(this, 1, s.LowerPeakDist, s.LowerReach, s.LowerRise);
+            EdgeTop = _top.Rim;
+            EdgeBot = _bottom.Rim;
 
-            EdgeTop = Settings.GrooveEnabled ? EdgeValue(true) : 0f;
-            EdgeBot = Settings.GrooveEnabled ? EdgeValue(false) : 0f;
-
-            if (Settings.UpperBulgeEnabled)
+            if (s.Conserve)
             {
-                BulgeTop = Settings.Conserve ? SolveBulge(true) : Settings.BulgePct * 0.01f * Rc;
+                bool up = s.UpperBulgeEnabled && Center > HalfWidth;
+                bool down = s.LowerBulgeEnabled && 1f - Center > HalfWidth;
+                double lower = down ? (up ? s.LowerShare * 0.01 : 1) : 0;
+                SolveHeights(up ? 1 - lower : 0, lower);
+                _top.SetHeight(_top.Height * s.BulgeScale);
+                _bottom.SetHeight(_bottom.Height * s.BulgeScale);
             }
             else
             {
-                BulgeTop = 0f;
+                _top.SetHeight(s.UpperBulgeEnabled ? s.BulgePct * 0.01f * Rc : 0);
+                _bottom.SetHeight(s.LowerBulgeEnabled ? s.LowerBulgePct * 0.01f * Rc : 0);
+            }
+            BulgeTop = _top.Height;
+            BulgeBot = _bottom.Height;
+        }
+
+        // The shoulder's negative area also changes when its peak moves.
+        // Solve the total deficit and the two positive area targets together.
+        private void SolveHeights(double top, double bottom)
+        {
+            double x = 0, fx = _top.FitArea(0) + _bottom.FitArea(0);
+            if (fx <= 1e-12 || top + bottom == 0) return;
+            double y = fx;
+            for (int i = 0; i < 12; i++)
+            {
+                double fy = _top.FitArea(top * y) + _bottom.FitArea(bottom * y) - y;
+                if (Math.Abs(fy) < Rc * 1e-8) break;
+                double next = y - fy * (y - x) / (fy - fx);
+                x = y;
+                fx = fy;
+                y = next > 0 && !double.IsInfinity(next) ? next : y + fy;
+            }
+        }
+
+        public float AxialDisp(float s) =>
+            (s < Center ? _top : _bottom).Evaluate(Mathf.Abs(s - Center));
+
+        private sealed class Side
+        {
+            internal float Rim, Height;
+            private LegSqueezeProfile _leg;
+            private float _dir, _peak, _extent, _rise, _round, _transition;
+            private float _inner, _slope, _ki, _ko;
+            private const int Samples = 96;
+            private readonly float[] _floor = new float[Samples];
+            private float _insideStep, _riseStep;
+            private double _baseDeficit, _tailArea;
+
+            internal void Prepare(LegSqueezeProfile leg, int dir, float peak, float reach, float rise)
+            {
+                _leg = leg;
+                _dir = dir;
+                _peak = peak;
+                _extent = Mathf.Max(peak + 0.0001f, reach);
+                _rise = rise;
+                var s = leg.Settings;
+                _round = s.Roundness;
+                float h = leg.HalfWidth;
+                _transition = Mathf.Min(s.EdgeRound, h * 0.999f);
+                float edge = s.GrooveEnabled ? Floor(h) : 0;
+                Rim = edge * s.EdgePress;
+                _inner = Rim - edge;
+                // One-sided derivative of the sampled radius at the inside edge.
+                _slope = edge < 0 ? (Squeeze(h - 0.001f) - Squeeze(h)) / (0.001f * (1 + s.Bow)) : 0;
+                if (s.Conserve) PrepareAreas(dir < 0 ? leg.Center : 1f - leg.Center);
             }
 
-            if (Settings.LowerBulgeEnabled)
+            private float Squeeze(float r) => _leg.DepthC + _leg.Settings.Blend *
+                (_leg.Radius(_leg.Center + _dir * r) - _leg.Rc);
+
+            private float Floor(float r)
             {
-                BulgeBot = Settings.Conserve ? SolveBulge(false) : Settings.BulgePct * 0.01f * Rc;
-            }
-            else
-            {
-                BulgeBot = 0f;
-            }
-
-            BulgeTop = Mathf.Max(0f, BulgeTop * Settings.BulgeScale);
-            BulgeBot = Mathf.Max(0f, BulgeBot * Settings.BulgeScale);
-        }
-
-        private static float SmoothStep(float x)
-        {
-            x = Mathf.Clamp01(x);
-            return x * x * (3f - 2f * x);
-        }
-
-        private float InsideRaw(float s)
-        {
-            float par = -DepthC;
-            float cyl = RBand - Radius(s);
-            float blend = Mathf.Clamp01(Settings.Blend);
-            if (blend <= 0f) return par;
-            if (blend >= 1f) return cyl;
-            return par + (cyl - par) * blend;
-        }
-
-        private float GrooveFactor(float r)
-        {
-            float round = Mathf.Min(Settings.EdgeRound, HalfWidth * 0.999f);
-            float flat = HalfWidth - round;
-            if (r <= flat) return 1f;
-            return 1f - (1f - Settings.EdgePress) * SmoothStep((r - flat) / round);
-        }
-
-        private float BowFactor(float r)
-        {
-            float t = Mathf.Clamp01(r / HalfWidth);
-            float k = (1f - t * t) * (1f - t * t);
-            return (1f + Settings.Bow * k) / (1f + Settings.Bow);
-        }
-
-        private float SideDepth(float r, bool top)
-        {
-            float s = top ? Center - r : Center + r;
-            return Mathf.Abs(InsideRaw(s));
-        }
-
-        private float SideInside(float r, bool top)
-        {
-            return -SideDepth(r, top) * GrooveFactor(r) * BowFactor(r);
-        }
-
-        private float EdgeValue(bool top)
-        {
-            return -SideDepth(HalfWidth, top) * Settings.EdgePress * BowFactor(HalfWidth);
-        }
-
-        private void SideShape(bool top, out float peak, out float reach)
-        {
-            float g = Mathf.Clamp01(Settings.Gravity);
-            peak = Mathf.Max(1e-4f, Settings.PeakDist * (top ? 1f - 0.35f * g : 1f + 0.55f * g));
-            reach = Mathf.Max(peak + 1e-4f, Settings.Reach * (top ? 1f - 0.15f * g : 1f + 0.45f * g));
-        }
-
-        private float OutsideShape(float dd, float peak, float reach)
-        {
-            if (dd <= 0f || dd >= reach) return 0f;
-            float q = Mathf.Clamp01(Settings.Roundness);
-
-            if (dd <= peak)
-            {
-                float t = Mathf.Clamp01(dd / peak);
-                float cur = SmoothStep(t);
-                float rnd = 1f - (1f - t * t) * (1f - t * t);
-                return cur + (rnd - cur) * q;
+                float t = r / _leg.HalfWidth, u = 1 - t * t, bow = _leg.Settings.Bow;
+                return -Mathf.Max(0, Squeeze(r)) * (1 + bow * u * u) / (1 + bow);
             }
 
-            float x = Mathf.Clamp01((dd - peak) / (reach - peak));
-            float curF = 1f - SmoothStep(x);
-            float rndF = (1f - x * x) * (1f - x * x);
-            return curF + (rndF - curF) * q;
-        }
-
-        private float SideOutside(float dd, float ev, float b, bool top)
-        {
-            float peak, reach;
-            SideShape(top, out peak, out reach);
-
-            if (dd <= 0f) return ev;
-            if (dd >= reach) return 0f;
-
-            float sh = OutsideShape(dd, peak, reach);
-            if (dd <= peak) return ev + (b - ev) * sh;
-            return b * sh;
-        }
-
-        private float SolveBulge(bool top)
-        {
-            float ev = Settings.GrooveEnabled ? EdgeValue(top) : 0f;
-            const int M = 160;
-            float inArea = 0f;
-            for (int i = 0; i < M; i++)
+            internal void SetHeight(float b)
             {
-                float r = HalfWidth * (i + 0.5f) / M;
-                inArea += -SideInside(r, top) * (HalfWidth / M);
+                Height = b;
+                float outer = b - Rim;
+                float slope = Mathf.Max(_rise * outer / _peak, 1.35f * _inner / _transition + _slope);
+                _ki = _inner > 0 ? (slope - _slope) * _transition / _inner : 2;
+                _ko = outer > 0 ? slope * _peak / outer : 2;
             }
 
-            float peak, reach;
-            SideShape(top, out peak, out reach);
+            private static float Arc(float t, float k) => t * t / (1 + (k - 2) * (1 - t));
 
-            float add = 0f, rem = 0f;
-            const int N = 240;
-            float step = reach / N;
-
-            float Outer(float b)
+            private float Fall(float t)
             {
-                add = 0f;
-                rem = 0f;
-                for (int i = 0; i < N; i++)
+                float u = 1 - t * t;
+                return (1 - _round) * (1 - t * t * (3 - 2 * t)) + _round * u * u;
+            }
+
+            private float Rising(float t)
+            {
+                float outer = Height - Rim;
+                if (_inner <= 1e-10f || outer <= 1e-10f)
+                    return Rim + outer * (1 - Fall(t));
+                return Height - outer * Arc(1 - t, _ko) * (1 - _round * t * t);
+            }
+
+            internal float Evaluate(float r)
+            {
+                float x = r - _leg.HalfWidth;
+                if (x < 0)
                 {
-                    float dd = step * (i + 0.5f);
-                    float d = SideOutside(dd, ev, b, top);
-                    if (d > 0f) add += d * step;
-                    else rem += -d * step;
+                    if (!_leg.Settings.GrooveEnabled) return 0;
+                    return x <= -_transition ? Floor(r) :
+                        Floor(r) + _inner * Arc(1 + x / _transition, _ki);
                 }
-                return add - rem;
+                if (x >= _extent) return 0;
+                if (x >= _peak) return Height * Fall((x - _peak) / (_extent - _peak));
+                return Rising(x / _peak);
             }
 
-            float lo = 0f;
-            float hi = Mathf.Max(40f, (inArea / reach) * 12f + Mathf.Abs(ev) * 2f);
-            for (int it = 0; it < 44; it++)
+            // Clip each integration interval to the visible leg. Cache samples
+            // independent of height so fitting doesn't repeatedly read the mesh.
+            private void PrepareAreas(float end)
             {
-                float mid = (lo + hi) * 0.5f;
-                if (Outer(mid) < inArea) lo = mid;
-                else hi = mid;
+                float h = _leg.HalfWidth;
+                float flat = Mathf.Min(end, h - _transition);
+                _baseDeficit = _tailArea = 0;
+                _insideStep = 0;
+                if (_leg.Settings.GrooveEnabled)
+                {
+                    float dx = flat / 24;
+                    for (int i = 0; i < 24; i++) _baseDeficit -= Floor((i + 0.5f) * dx) * dx;
+                    _insideStep = (Mathf.Min(h, end) - flat) / Samples;
+                    for (int i = 0; i < Samples; i++)
+                        _floor[i] = Floor(flat + (i + 0.5f) * _insideStep);
+                }
+                _riseStep = Mathf.Clamp(end - h, 0, _peak) / Samples;
+                float tailStep = Mathf.Clamp(end - h - _peak, 0, _extent - _peak) / Samples;
+                for (int i = 0; i < Samples; i++)
+                    _tailArea += Fall((i + 0.5f) * tailStep / (_extent - _peak)) * tailStep;
             }
 
-            return Mathf.Max(0f, (lo + hi) * 0.5f);
-        }
+            private double Measure(out double deficit)
+            {
+                double positive = Height * _tailArea;
+                deficit = _baseDeficit;
+                for (int i = 0; i < Samples; i++)
+                {
+                    if (_insideStep > 0)
+                    {
+                        float t = (i + 0.5f) * _insideStep / _transition;
+                        float v = (_floor[i] + _inner * Arc(t, _ki)) * _insideStep;
+                        if (v > 0) positive += v;
+                        else deficit -= v;
+                    }
+                    float y = Rising((i + 0.5f) * _riseStep / _peak) * _riseStep;
+                    if (y > 0) positive += y;
+                    else deficit -= y;
+                }
+                return positive;
+            }
 
-        public float AxialDisp(float s)
-        {
-            float r = Mathf.Abs(s - Center);
-            bool top = s <= Center;
-
-            if (r <= HalfWidth)
-                return Settings.GrooveEnabled ? SideInside(r, top) : 0f;
-
-            float b = top ? BulgeTop : BulgeBot;
-            float ev = top ? EdgeTop : EdgeBot;
-            return SideOutside(r - HalfWidth, ev, b, top);
+            internal double FitArea(double target)
+            {
+                float lo = 0, hi = 0.6f * _leg.Rc;
+                double deficit;
+                if (target > 0)
+                {
+                    for (int i = 0; i < 24; i++)
+                    {
+                        float mid = (lo + hi) * 0.5f;
+                        SetHeight(mid);
+                        if (Measure(out deficit) < target) lo = mid;
+                        else hi = mid;
+                    }
+                }
+                SetHeight(target > 0 ? (lo + hi) * 0.5f : 0);
+                Measure(out deficit);
+                return deficit;
+            }
         }
     }
 }

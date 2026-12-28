@@ -45,6 +45,7 @@ namespace KKS.LegSqueeze
         private SkinnedMeshRenderer _smr;
         private Mesh _mesh;
         private Mesh _originalSharedMesh;
+        private Vector3[] _positions, _scratch;
         private Vector3[] _origVerts;
         private Vector3[] _origNormals;
         private BoneWeight[] _weights;
@@ -114,12 +115,163 @@ namespace KKS.LegSqueeze
 
         private readonly LegSqueezeSettings _settings;
         internal readonly HashSet<SkinnedMeshRenderer> Following = new HashSet<SkinnedMeshRenderer>();
+        private readonly List<SkinnedMeshRenderer> _forcedSources = new List<SkinnedMeshRenderer>();
+        private int _stockingSlots;
+        private bool _visibleAtApply;
+
+        private bool ClothingVisible()
+        {
+            var states = _cha.fileStatus?.clothesState;
+            // Maker presets update the nine clothing slots but can leave accessories enabled.
+            if (states != null && states.Length >= 9)
+            {
+                bool naked = true;
+                for (int i = 0; i < 9; i++)
+                    if (states[i] != 3) { naked = false; break; }
+                if (naked) return false;
+            }
+            foreach (var r in _forcedSources)
+                if (r != null && r.enabled && r.gameObject.activeInHierarchy) return true;
+
+            var clothes = _cha.objClothes;
+            for (int slot = 5; slot <= 6; slot++)
+            {
+                if ((_stockingSlots & (1 << slot)) == 0) continue;
+                if (states != null && slot < states.Length && states[slot] == 3) continue;
+                var root = clothes != null && slot < clothes.Length ? clothes[slot] : null;
+                if (root != null && root.activeInHierarchy) return true;
+            }
+            // Keep standalone deformation available on outfits without stockings.
+            return _stockingSlots == 0 && _forcedSources.Count == 0;
+        }
+
+        internal void UpdateVisibility(LegSqueezeSettings settings)
+        {
+            if (_valid && settings.Enabled && _subdivided && _visibleAtApply != ClothingVisible())
+                Apply(settings);
+        }
 
         public LegSqueezeDeformer(ChaControl cha, ManualLogSource log, LegSqueezeSettings settings)
         {
             _settings = settings;
             _cha = cha;
             _log = log;
+        }
+
+        private bool _dynamic;
+        private float _start, _end;
+
+        private void SetWindow(float length)
+        {
+            // ApplyLocalAnchors runs after Refresh. Resolve the same saved distances here.
+            var s = _settings.Clone();
+            s.Clamp();
+            float center = s.BandCenterLocal > 0f ? Mathf.Clamp(s.BandCenterLocal / length, 0.01f, 0.99f) : s.BandCenter;
+            float width = s.BandWidthLocal > 0f ? Mathf.Clamp(s.BandWidthLocal / length, 0.02f, 0.25f) : s.BandWidth;
+            s.BandCenter = center;
+            s.BandWidth = width;
+            s = CurveShape.Resolve(s);
+            float topPeak = s.PeakDist, botPeak = s.LowerPeakDist;
+            float topReach = Mathf.Max(topPeak + 0.0001f, s.Reach);
+            float botReach = Mathf.Max(botPeak + 0.0001f, s.LowerReach);
+            // Even a disabled bulge can have a negative shoulder up to the peak.
+            _start = center - width * 0.5f - (s.UpperBulgeEnabled ? topReach : topPeak);
+            _end = center + width * 0.5f + (s.LowerBulgeEnabled ? botReach : botPeak);
+        }
+
+        private bool Intersects(LegFrame[] frames, Vector3 a, Vector3 b, float pad)
+        {
+            for (int i = 0; i < frames.Length; i++)
+            {
+                var f = frames[i];
+                if (!_settings.IsLegEnabled(i) || f.Length <= 0f) continue;
+                float u = Vector3.Dot(a - f.Origin, f.Axis) / f.Length;
+                float v = Vector3.Dot(b - f.Origin, f.Axis) / f.Length;
+                if (Mathf.Max(u, v) >= _start - pad && Mathf.Min(u, v) <= _end + pad) return true;
+            }
+            return false;
+        }
+
+        private void Refine(Mesh mesh, Transform[] bones, int levels, LegFrame[] body,
+            LegFrame[] local, Matrix4x4 toBody)
+        {
+            levels = Mathf.Min(levels, 3);
+            if (_dynamic && !_settings.LeftLegEnabled && !_settings.RightLegEnabled) return;
+            for (int level = 0; level < levels; level++)
+            {
+                if (!_dynamic)
+                {
+                    if (!MeshSubdivider.SubdivideThighs(mesh, bones)) break;
+                    continue;
+                }
+                // Leave room for radius sampling and normal smoothing. Coarser passes
+                // extend farther so that density drops gradually outside the band.
+                float pad = 4f / (LegSqueezeProfile.ProfileBins - 1) + 0.045f * (levels - level - 1);
+                bool InRange(Vector3 a, Vector3 b)
+                {
+                    if (local == null) return Intersects(body, a, b, pad);
+                    // Binding selects the space after subdivision. Cover both possibilities.
+                    return Intersects(local, a, b, pad) ||
+                        Intersects(body, toBody.MultiplyPoint3x4(a), toBody.MultiplyPoint3x4(b), pad);
+                }
+                if (!MeshSubdivider.SubdivideThighs(mesh, bones, InRange, _settings)) break;
+            }
+        }
+
+        private AdaptiveProfile[] _adaptive;
+
+        private void PrepareAdaptive()
+        {
+            var s = _settings.Clone();
+            float length = ThighLength;
+            if (s.BandCenterLocal > 0f) s.BandCenter = s.BandCenterLocal / length;
+            if (s.BandWidthLocal > 0f) s.BandWidth = s.BandWidthLocal / length;
+            _adaptive = new AdaptiveProfile[2];
+            for (int i = 0; i < 2; i++)
+            {
+                if (_legs[i] == null || !s.IsLegEnabled(i)) continue;
+                var profile = _legs[i].Profile;
+                profile.Prepare(s);
+                _adaptive[i] = new AdaptiveProfile(profile);
+            }
+        }
+
+        private bool RefineCurves(Mesh mesh, Transform[] bones, LegFrame[] frames,
+            Matrix4x4 toFrame, bool transform, string label)
+        {
+            int before = mesh.vertexCount;
+            for (int level = 4; level <= SubdivisionLevel; level++)
+            {
+                bool Split(Vector3 a, Vector3 b)
+                {
+                    if (transform)
+                    {
+                        a = toFrame.MultiplyPoint3x4(a);
+                        b = toFrame.MultiplyPoint3x4(b);
+                    }
+                    Vector3 mid = (a + b) * 0.5f;
+                    int nearest = -1;
+                    float distance = float.MaxValue;
+                    for (int i = 0; i < frames.Length; i++)
+                    {
+                        var f = frames[i];
+                        if (f.Length <= 0f) continue;
+                        Vector3 rel = mid - f.Origin;
+                        float along = Vector3.Dot(rel, f.Axis);
+                        float d = (rel - f.Axis * Mathf.Clamp(along, 0f, f.Length)).sqrMagnitude;
+                        if (d < distance) { distance = d; nearest = i; }
+                    }
+                    if (nearest < 0 || _adaptive[nearest] == null) return false;
+                    var leg = frames[nearest];
+                    float u = Vector3.Dot(a - leg.Origin, leg.Axis) / leg.Length;
+                    float v = Vector3.Dot(b - leg.Origin, leg.Axis) / leg.Length;
+                    return _adaptive[nearest].NeedsSplit(u, v, level);
+                }
+                int previous = mesh.vertexCount;
+                MeshSubdivider.SubdivideThighs(mesh, bones, Split, _settings);
+                _log?.LogInfo($"[LegSqueeze] adaptive '{label}' level={level} verts={previous}->{mesh.vertexCount}");
+            }
+            return mesh.vertexCount != before;
         }
 
         public bool Refresh(int subdivisionLevel, bool subdivide)
@@ -177,13 +329,17 @@ namespace KKS.LegSqueeze
             {
                 MeshSubdivider.BakeBlendShapes(_mesh, _smr);
                 int levels = SubdivisionLevel;
-                for (int level = 0; level < levels; level++)
+                _dynamic = !KKAPI.Maker.MakerAPI.InsideMaker && _bindposes != null && _bones != null;
+                var frames = _dynamic ? ComputeLegFrames() : null;
+                if (_dynamic)
                 {
-                    if (!MeshSubdivider.SubdivideThighs(_mesh, _bones))
-                        break;
+                    float length = frames[0].Length > 0f ? frames[0].Length : frames[1].Length;
+                    if (length > 0f) SetWindow(length);
+                    else _dynamic = false;
                 }
+                Refine(_mesh, _bones, levels, frames, null, Matrix4x4.identity);
                 _subdivided = true;
-                _log?.LogDebug("[LegSqueeze] thigh-only subdivide levels=" + levels + " verts=" + _mesh.vertexCount);
+                _log?.LogInfo($"[LegSqueeze] subdivision dynamic={_dynamic} levels={Mathf.Min(levels, 3)} verts={_mesh.vertexCount} range=[{_start:F3},{_end:F3}]");
             }
             else
             {
@@ -223,7 +379,20 @@ namespace KKS.LegSqueeze
             }
 
             BuildBindingsAndProfiles();
+            if (subdivide && SubdivisionLevel > 3)
+            {
+                PrepareAdaptive();
+                if (RefineCurves(_mesh, _bones, GetLegFrames(), Matrix4x4.identity, false, _smr.name))
+                {
+                    _origVerts = _mesh.vertices;
+                    _origNormals = _mesh.normals;
+                    _weights = _mesh.boneWeights;
+                    // Preserve the level-3 radius profile despite nonuniform sampling.
+                    BuildBindingsAndProfiles(false);
+                }
+            }
             BuildClothingMeshes(SubdivisionLevel, subdivide);
+            _adaptive = null;
             _neighbors = BuildNeighbors(_mesh);
             _weldGroups = BuildWeldGroups(_origVerts);
             _valid = true;
@@ -458,7 +627,7 @@ namespace KKS.LegSqueeze
             return -1;
         }
 
-        private void BuildBindingsAndProfiles()
+        private void BuildBindingsAndProfiles(bool sampleProfile = true)
         {
             int vertexCount = _origVerts.Length;
             _bindings = new VertexBinding[vertexCount];
@@ -520,11 +689,13 @@ namespace KKS.LegSqueeze
                 binding.S = s;
                 _bindings[i] = binding;
 
+                if (!sampleProfile) continue;
                 int bin = Mathf.Clamp((int)(s * (LegSqueezeProfile.ProfileBins - 1)), 0, LegSqueezeProfile.ProfileBins - 1);
                 sums[legIndex][bin] += radius;
                 counts[legIndex][bin]++;
             }
 
+            if (!sampleProfile) return;
             for (int l = 0; l < 2; l++)
             {
                 LegData leg = _legs[l];
@@ -551,6 +722,9 @@ namespace KKS.LegSqueeze
             }
 
             var slots = string.IsNullOrEmpty(_settings.FollowRules) ? null : FollowItem.Collect(_cha);
+            var clothes = _cha.objClothes;
+            for (int slot = 5; clothes != null && slot <= 6 && slot < clothes.Length; slot++)
+                if (clothes[slot] != null) _stockingSlots |= 1 << slot;
 
             int levels = subdivisionLevel;
             SkinnedMeshRenderer[] smrs = _cha.GetComponentsInChildren<SkinnedMeshRenderer>(true);
@@ -560,6 +734,7 @@ namespace KKS.LegSqueeze
                 FollowItem item;
                 int mode = slots != null && smr != null && slots.TryGetValue(smr, out item)
                     ? _settings.FollowMode(item.Key) : 0;
+                if (mode == 1 && HasLegWeights(smr)) _forcedSources.Add(smr);
                 if (mode != 0)
                     _log?.LogDebug($"[LegSqueeze] follow override '{smr.name}' mode={mode}");
                 if (mode == 2 || !IsClothingCandidate(smr, _smr, mode == 1))
@@ -743,6 +918,8 @@ namespace KKS.LegSqueeze
                 _clothing[i].Dispose();
             _clothing.Clear();
             Following.Clear();
+            _forcedSources.Clear();
+            _stockingSlots = 0;
         }
 
         internal static bool IsClothingCandidate(SkinnedMeshRenderer smr, SkinnedMeshRenderer body, bool force = false)
@@ -893,7 +1070,8 @@ namespace KKS.LegSqueeze
                 return;
             }
 
-            if (!settings.Enabled)
+            _visibleAtApply = ClothingVisible();
+            if (!settings.Enabled || !_visibleAtApply)
             {
                 Restore();
                 return;
@@ -906,11 +1084,17 @@ namespace KKS.LegSqueeze
                     _legs[l].Profile.Prepare(settings);
             }
 
-            Vector3[] outVerts = (Vector3[])_origVerts.Clone();
+            if (_positions == null || _positions.Length != _origVerts.Length)
+            {
+                _positions = new Vector3[_origVerts.Length];
+                _scratch = new Vector3[_origVerts.Length];
+            }
+            Vector3[] outVerts = _positions;
+            Array.Copy(_origVerts, outVerts, outVerts.Length);
             for (int i = 0; i < _bindings.Length; i++)
             {
                 VertexBinding b = _bindings[i];
-                if (b.Leg < 0)
+                if (!settings.IsLegEnabled(b.Leg))
                     continue;
 
                 float disp = _legs[b.Leg].Profile.AxialDisp(b.S);
@@ -927,11 +1111,12 @@ namespace KKS.LegSqueeze
             float smooth = Mathf.Clamp01(settings.Smooth);
             if (smooth > 0.001f && _neighbors != null)
             {
-                Vector3[] smoothed = (Vector3[])outVerts.Clone();
+                Vector3[] smoothed = _scratch;
+                Array.Copy(outVerts, smoothed, outVerts.Length);
                 float blend = smooth * 0.6f;
                 for (int i = 0; i < outVerts.Length; i++)
                 {
-                    if (_bindings[i].Leg < 0)
+                    if (!settings.IsLegEnabled(_bindings[i].Leg))
                         continue;
 
                     int[] nb = _neighbors[i];
@@ -976,7 +1161,7 @@ namespace KKS.LegSqueeze
                 // Normal welding across UV seams was causing visible seam highlights.
                 // Positions are still welded for smoothing; keep the original split normals.
                 WeldGroupNormals(_weldGroups, normals);
-                SmoothNormals(normals, _neighbors, _weldGroups, settings.NormalSmooth, 2);
+                SmoothNormals(normals, _neighbors, _weldGroups, settings.NormalSmooth, 2, outVerts == _positions ? _scratch : _positions);
                 PreserveRestNormals(normals, _origNormals, outVerts, _origVerts, _neighbors);
                 _mesh.normals = normals;
             }
@@ -997,9 +1182,9 @@ namespace KKS.LegSqueeze
                 return;
             }
 
-            _mesh.vertices = (Vector3[])_origVerts.Clone();
+            _mesh.vertices = _origVerts;
             if (_origNormals != null && _origNormals.Length == _mesh.vertexCount)
-                _mesh.normals = (Vector3[])_origNormals.Clone();
+                _mesh.normals = _origNormals;
             else
                 _mesh.RecalculateNormals();
             _mesh.RecalculateBounds();
@@ -1120,6 +1305,7 @@ namespace KKS.LegSqueeze
             private readonly SkinnedMeshRenderer _smr;
             private Mesh _originalShared;
             private Mesh _mesh;
+            private Vector3[] _positions, _scratch;
             private Vector3[] _origVerts;
             private Vector3[] _origNormals;
             private Matrix4x4 _toBody;
@@ -1158,11 +1344,10 @@ namespace KKS.LegSqueeze
 
                 _toBody = owner._smr.transform.worldToLocalMatrix * _smr.transform.localToWorldMatrix;
                 _fromBody = _toBody.inverse;
-                for (int level = 0; level < levels; level++)
-                {
-                    if (!MeshSubdivider.SubdivideThighs(_mesh, _smr.bones))
-                        break;
-                }
+                var frames = owner.GetLegFrames();
+                var localFrames = owner._dynamic ? ClothingFrames(owner) : null;
+                var scales = _localScales;
+                owner.Refine(_mesh, _smr.bones, levels, frames, localFrames, _toBody);
 
                 _origVerts = _mesh.vertices;
                 _origNormals = _mesh.normals;
@@ -1178,11 +1363,23 @@ namespace KKS.LegSqueeze
                     _bindings[i].Leg = -1;
 
                 _localScales = null;
-                if (BindVertices(owner, owner.GetLegFrames()) == 0)
+                if (BindVertices(owner, frames) == 0)
                 {
-                    LegFrame[] local = ClothingFrames(owner);
-                    if (BindVertices(owner, local) == 0)
+                    _localScales = scales;
+                    frames = localFrames ?? ClothingFrames(owner);
+                    if (BindVertices(owner, frames) == 0)
                         return false;
+                }
+
+                // Use the space that actually produced valid level-3 bindings.
+                if (levels > 3 && owner.RefineCurves(_mesh, _smr.bones, frames, _toBody,
+                    _localScales == null, _smr.name))
+                {
+                    _origVerts = _mesh.vertices;
+                    _origNormals = _mesh.normals;
+                    _bindings = new ClothingBinding[_origVerts.Length];
+                    for (int i = 0; i < _bindings.Length; i++) _bindings[i].Leg = -1;
+                    if (BindVertices(owner, frames) == 0) return false;
                 }
 
                 _neighbors = LegSqueezeDeformer.BuildNeighbors(_mesh);
@@ -1344,11 +1541,17 @@ namespace KKS.LegSqueeze
                     return;
                 }
 
-                Vector3[] outVerts = (Vector3[])_origVerts.Clone();
+                if (_positions == null || _positions.Length != _origVerts.Length)
+                {
+                    _positions = new Vector3[_origVerts.Length];
+                    _scratch = new Vector3[_origVerts.Length];
+                }
+                Vector3[] outVerts = _positions;
+                Array.Copy(_origVerts, outVerts, outVerts.Length);
                 for (int i = 0; i < _bindings.Length; i++)
                 {
                     ClothingBinding b = _bindings[i];
-                    if (b.Leg < 0)
+                    if (!settings.IsLegEnabled(b.Leg))
                         continue;
 
                     float disp = owner.EvaluateDisp(b.Leg, b.S);
@@ -1370,11 +1573,12 @@ namespace KKS.LegSqueeze
                 float smooth = Mathf.Clamp01(settings.Smooth);
                 if (smooth > 0.001f && _neighbors != null)
                 {
-                    Vector3[] smoothed = (Vector3[])outVerts.Clone();
+                    Vector3[] smoothed = _scratch;
+                    Array.Copy(outVerts, smoothed, outVerts.Length);
                     float blend = smooth * 0.6f;
                     for (int i = 0; i < outVerts.Length; i++)
                     {
-                        if (_bindings[i].Leg < 0)
+                        if (!settings.IsLegEnabled(_bindings[i].Leg))
                             continue;
 
                         int[] nb = _neighbors[i];
@@ -1413,7 +1617,7 @@ namespace KKS.LegSqueeze
                     }
                     // Keep split normals at UV seams; only positions are welded.
                     LegSqueezeDeformer.WeldGroupNormals(_weldGroups, normals);
-                    LegSqueezeDeformer.SmoothNormals(normals, _neighbors, _weldGroups, settings.NormalSmooth, 2);
+                    LegSqueezeDeformer.SmoothNormals(normals, _neighbors, _weldGroups, settings.NormalSmooth, 2, outVerts == _positions ? _scratch : _positions);
                     PreserveRestNormals(normals, _origNormals, outVerts, _origVerts, _neighbors);
                     _mesh.normals = normals;
                 }
@@ -1426,9 +1630,9 @@ namespace KKS.LegSqueeze
                 if (_mesh == null || _origVerts == null || _mesh.vertexCount != _origVerts.Length)
                     return;
 
-                _mesh.vertices = (Vector3[])_origVerts.Clone();
+                _mesh.vertices = _origVerts;
                 if (_origNormals != null && _origNormals.Length == _mesh.vertexCount)
-                    _mesh.normals = (Vector3[])_origNormals.Clone();
+                    _mesh.normals = _origNormals;
                 else
                     _mesh.RecalculateNormals();
                 _mesh.RecalculateBounds();
@@ -1454,6 +1658,7 @@ namespace KKS.LegSqueeze
 
                 _mesh = null;
                 _originalShared = null;
+                _positions = _scratch = null;
                 _origVerts = null;
                 _origNormals = null;
                 _bindings = null;
@@ -1541,7 +1746,7 @@ namespace KKS.LegSqueeze
         }
 
         private static void SmoothNormals(Vector3[] normals, int[][] neighbors,
-            List<int>[] weldGroups, float strength, int iterations)
+            List<int>[] weldGroups, float strength, int iterations, Vector3[] scratch)
         {
             if (normals == null || neighbors == null || normals.Length == 0)
                 return;
@@ -1551,8 +1756,8 @@ namespace KKS.LegSqueeze
                 return;
 
             int count = normals.Length;
-            Vector3[] src = (Vector3[])normals.Clone();
-            Vector3[] dst = new Vector3[count];
+            Vector3[] src = normals;
+            Vector3[] dst = scratch;
 
             for (int iteration = 0; iteration < iterations; iteration++)
             {
@@ -1624,7 +1829,7 @@ namespace KKS.LegSqueeze
                 dst = swap;
             }
 
-            Array.Copy(src, normals, count);
+            if (src != normals) Array.Copy(src, normals, count);
         }
 
         private static void WeldGroupPositions(List<int>[] groups, Vector3[] verts)
@@ -1774,6 +1979,7 @@ namespace KKS.LegSqueeze
             _smr = null;
             _mesh = null;
             _originalSharedMesh = null;
+            _positions = _scratch = null;
             _origVerts = null;
             _origNormals = null;
             _weights = null;

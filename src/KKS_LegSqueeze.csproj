@@ -5,10 +5,11 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>KKS_LegSqueeze</AssemblyName>
     <RootNamespace>KKS.LegSqueeze</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <DebugType>portable</DebugType>
+    <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/src</PathMap>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <GameRoot Condition="'$(GameRoot)' == ''">$(KKS_GAME_ROOT)</GameRoot>
     <DeployToPlugins Condition="'$(DeployToPlugins)' == ''">false</DeployToPlugins>
@@ -95,4 +96,3 @@
   </Target>
 
 </Project>
-
